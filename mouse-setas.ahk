@@ -11,6 +11,8 @@ NumPut("uint", 1, gdipSi, 0)
 DllCall("gdiplus\GdiplusStartup", "ptr*", &gdipToken := 0, "ptr", gdipSi, "ptr", 0)
 OnExit((*) => (gdipToken ? DllCall("gdiplus\GdiplusShutdown", "ptr", gdipToken) : 0, 0))
 
+mainKey := "CapsLock"
+showBadge := 1
 mouseLocked := false
 isDragging := false
 isMainKeyDown := false
@@ -153,7 +155,6 @@ LoadConfigAndApply() {
         Click("Up")
     }
     mouseLocked := false
-    UpdateMouseBadge()
 
     ; Desativa hotkeys anteriores antes de re-registrar
     for item in registeredHotkeys {
@@ -196,6 +197,7 @@ LoadConfigAndApply() {
     bindUnlock := IniRead(iniFile, "Binds", "Unlock", "")
 
     showBadge := Integer(IniRead(iniFile, "UI", "ShowBadge", 1))
+    UpdateMouseBadge()
 
     RegHK("", "*" mainKey, OnMainKeyDown)
     RegHK("", "*" mainKey " up", OnMainKeyUp)
