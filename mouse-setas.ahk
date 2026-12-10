@@ -53,8 +53,19 @@ Tab::SetCapsLockState(!GetKeyState("CapsLock", "T"))
 #HotIf
 
 CenterOnMonitor(n) {
-    if (n <= MonitorGetCount()) {
-        MonitorGet(n, &l, &t, &r, &b)
+    target := "\\.\DISPLAY" n
+    count := MonitorGetCount()
+    idx := 0
+    Loop count {
+        if (MonitorGetName(A_Index) = target) {
+            idx := A_Index
+            break
+        }
+    }
+    if (idx = 0 && n <= count)
+        idx := n
+    if (idx > 0) {
+        MonitorGet(idx, &l, &t, &r, &b)
         x := l + (r - l) // 2
         y := t + (b - t) // 2
         DllCall("SetCursorPos", "int", x, "int", y)
