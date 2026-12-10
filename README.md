@@ -37,6 +37,7 @@ winget install AutoHotkey.AutoHotkey
 | `CapsLock` + `Backspace` | Clique direito |
 | `CapsLock` + `Alt` + `↑` / `↓` | Scroll para cima / baixo |
 | `CapsLock` + `PgUp` / `PgDn` | Scroll para cima / baixo |
+| `CapsLock` + `1`..`9` | Centraliza o cursor no monitor `1`..`9` |
 
 ## Personalização
 

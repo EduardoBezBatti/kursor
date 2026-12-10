@@ -37,4 +37,24 @@ PgDn::Click("WheelDown")
 !Up::Click("WheelUp")
 !Down::Click("WheelDown")
 
+; Centralizar cursor no monitor 1..9
+1::CenterOnMonitor(1)
+2::CenterOnMonitor(2)
+3::CenterOnMonitor(3)
+4::CenterOnMonitor(4)
+5::CenterOnMonitor(5)
+6::CenterOnMonitor(6)
+7::CenterOnMonitor(7)
+8::CenterOnMonitor(8)
+9::CenterOnMonitor(9)
+
 #HotIf
+
+CenterOnMonitor(n) {
+    if (n <= MonitorGetCount()) {
+        MonitorGet(n, &l, &t, &r, &b)
+        x := l + (r - l) // 2
+        y := t + (b - t) // 2
+        DllCall("SetCursorPos", "int", x, "int", y)
+    }
+}
