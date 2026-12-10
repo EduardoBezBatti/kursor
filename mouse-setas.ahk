@@ -11,49 +11,18 @@ NumPut("uint", 1, gdipSi, 0)
 DllCall("gdiplus\GdiplusStartup", "ptr*", &gdipToken := 0, "ptr", gdipSi, "ptr", 0)
 OnExit((*) => (gdipToken ? DllCall("gdiplus\GdiplusShutdown", "ptr", gdipToken) : 0))
 
-; Carrega configurações (ou usa padrões)
-mainKey := IniRead(iniFile, "Binds", "MainKey", "CapsLock")
-if (mainKey = "CapsLock")
-    SetCapsLockState "Off"
-
-speedMode := IniRead(iniFile, "Speed", "Mode", "Fixed") ; "Fixed" ou "Gradual"
-speed := Integer(IniRead(iniFile, "Speed", "Normal", 70))
-slowSpeed := Integer(IniRead(iniFile, "Speed", "Slow", 15))
-fastSpeed := Integer(IniRead(iniFile, "Speed", "Fast", 150))
-
-; Curva gradual estilo RawAccel (Tipo + Inicial + Máxima + Curvatura + Tempo)
-gradType := IniRead(iniFile, "Gradual", "Type", "Power") ; Linear, Power, Natural
-gradV0 := Integer(IniRead(iniFile, "Gradual", "V0", 3))
-gradVMax := Integer(IniRead(iniFile, "Gradual", "VMax", 45))
-gradCurve := Float(IniRead(iniFile, "Gradual", "Curve", 2.0))
-gradRampMs := Integer(IniRead(iniFile, "Gradual", "RampMs", 600))
-
-bindLeftClick := IniRead(iniFile, "Binds", "LeftClick", "Enter")
-bindLeftClickAlt := IniRead(iniFile, "Binds", "LeftClickAlt", "Space")
-bindRightClick := IniRead(iniFile, "Binds", "RightClick", "Backspace")
-bindScrollUp := IniRead(iniFile, "Binds", "ScrollUp", "PgUp")
-bindScrollDown := IniRead(iniFile, "Binds", "ScrollDown", "PgDn")
-bindCapsToggle := IniRead(iniFile, "Binds", "CapsToggle", "Tab")
-
-; Binds opcionais
-bindDragToggle := IniRead(iniFile, "Binds", "DragToggle", "")
-bindScrollLeft := IniRead(iniFile, "Binds", "ScrollLeft", "")
-bindScrollRight := IniRead(iniFile, "Binds", "ScrollRight", "")
-bindUnlock := IniRead(iniFile, "Binds", "Unlock", "")
-
-showBadge := Integer(IniRead(iniFile, "UI", "ShowBadge", 1))
-
 mouseLocked := false
 isDragging := false
 isMainKeyDown := false
 lastTapTick := 0
 gradStartTick := 0
 gradTimerRunning := false
+registeredHotkeys := []
 
 ; Menu da bandeja (System Tray)
 A_TrayMenu.Delete()
 A_TrayMenu.Add("Configurações", (*) => ShowSettingsGui())
-A_TrayMenu.Add("Recarregar", (*) => Reload())
+A_TrayMenu.Add("Recarregar", (*) => LoadConfigAndApply())
 A_TrayMenu.Add()
 A_TrayMenu.Add("Sair", (*) => ExitApp())
 A_TrayMenu.Default := "Configurações"
@@ -66,8 +35,7 @@ badgeGui.MarginX := 10
 badgeGui.MarginY := 4
 badgeText := badgeGui.Add("Text", "w95 Center", "MOUSE")
 
-Hotkey("*" mainKey, OnMainKeyDown)
-Hotkey("*" mainKey " up", OnMainKeyUp)
+LoadConfigAndApply()
 
 OnMainKeyDown(*) {
     global mouseLocked, isMainKeyDown, lastTapTick
@@ -171,60 +139,131 @@ GradualTick() {
     MouseMove(dx * step, dy * step, 0, "R")
 }
 
-; Registra binds dinâmicos dentro do Modo Mouse
-HotIf (*) => IsMouseModeActive()
-if (speedMode = "Gradual") {
-    Hotkey("*Left", StartGradualMove)
-    Hotkey("*Right", StartGradualMove)
-    Hotkey("*Up", StartGradualMove)
-    Hotkey("*Down", StartGradualMove)
-} else {
-    Hotkey("Left", (*) => MouseMove(-speed, 0, 0, "R"))
-    Hotkey("Right", (*) => MouseMove(speed, 0, 0, "R"))
-    Hotkey("Up", (*) => MouseMove(0, -speed, 0, "R"))
-    Hotkey("Down", (*) => MouseMove(0, speed, 0, "R"))
+LoadConfigAndApply() {
+    global iniFile, mainKey, speedMode, speed, slowSpeed, fastSpeed
+    global gradType, gradV0, gradVMax, gradCurve, gradRampMs
+    global bindLeftClick, bindLeftClickAlt, bindRightClick, bindScrollUp, bindScrollDown, bindCapsToggle
+    global bindDragToggle, bindScrollLeft, bindScrollRight, bindUnlock, showBadge
+    global registeredHotkeys, gradTimerRunning, mouseLocked, isDragging
 
-    Hotkey("+Left", (*) => MouseMove(-slowSpeed, 0, 0, "R"))
-    Hotkey("+Right", (*) => MouseMove(slowSpeed, 0, 0, "R"))
-    Hotkey("+Up", (*) => MouseMove(0, -slowSpeed, 0, "R"))
-    Hotkey("+Down", (*) => MouseMove(0, slowSpeed, 0, "R"))
+    gradTimerRunning := false
+    SetTimer(GradualTick, 0)
+    if (isDragging) {
+        isDragging := false
+        Click("Up")
+    }
+    mouseLocked := false
+    UpdateMouseBadge()
 
-    Hotkey("^Left", (*) => MouseMove(-fastSpeed, 0, 0, "R"))
-    Hotkey("^Right", (*) => MouseMove(fastSpeed, 0, 0, "R"))
-    Hotkey("^Up", (*) => MouseMove(0, -fastSpeed, 0, "R"))
-    Hotkey("^Down", (*) => MouseMove(0, fastSpeed, 0, "R"))
+    ; Desativa hotkeys anteriores antes de re-registrar
+    for item in registeredHotkeys {
+        try {
+            if (item[1] != "")
+                HotIf(item[1])
+            else
+                HotIf()
+            Hotkey(item[2], "Off")
+        }
+    }
+    HotIf()
+    registeredHotkeys := []
+
+    mainKey := IniRead(iniFile, "Binds", "MainKey", "CapsLock")
+    if (mainKey = "CapsLock")
+        SetCapsLockState "Off"
+
+    speedMode := IniRead(iniFile, "Speed", "Mode", "Fixed")
+    speed := Integer(IniRead(iniFile, "Speed", "Normal", 70))
+    slowSpeed := Integer(IniRead(iniFile, "Speed", "Slow", 15))
+    fastSpeed := Integer(IniRead(iniFile, "Speed", "Fast", 150))
+
+    gradType := IniRead(iniFile, "Gradual", "Type", "Power")
+    gradV0 := Integer(IniRead(iniFile, "Gradual", "V0", 3))
+    gradVMax := Integer(IniRead(iniFile, "Gradual", "VMax", 45))
+    gradCurve := Float(IniRead(iniFile, "Gradual", "Curve", 2.0))
+    gradRampMs := Integer(IniRead(iniFile, "Gradual", "RampMs", 600))
+
+    bindLeftClick := IniRead(iniFile, "Binds", "LeftClick", "Enter")
+    bindLeftClickAlt := IniRead(iniFile, "Binds", "LeftClickAlt", "Space")
+    bindRightClick := IniRead(iniFile, "Binds", "RightClick", "Backspace")
+    bindScrollUp := IniRead(iniFile, "Binds", "ScrollUp", "PgUp")
+    bindScrollDown := IniRead(iniFile, "Binds", "ScrollDown", "PgDn")
+    bindCapsToggle := IniRead(iniFile, "Binds", "CapsToggle", "Tab")
+
+    bindDragToggle := IniRead(iniFile, "Binds", "DragToggle", "")
+    bindScrollLeft := IniRead(iniFile, "Binds", "ScrollLeft", "")
+    bindScrollRight := IniRead(iniFile, "Binds", "ScrollRight", "")
+    bindUnlock := IniRead(iniFile, "Binds", "Unlock", "")
+
+    showBadge := Integer(IniRead(iniFile, "UI", "ShowBadge", 1))
+
+    RegHK("", "*" mainKey, OnMainKeyDown)
+    RegHK("", "*" mainKey " up", OnMainKeyUp)
+
+    condFn := (*) => IsMouseModeActive()
+    if (speedMode = "Gradual") {
+        RegHK(condFn, "*Left", StartGradualMove)
+        RegHK(condFn, "*Right", StartGradualMove)
+        RegHK(condFn, "*Up", StartGradualMove)
+        RegHK(condFn, "*Down", StartGradualMove)
+    } else {
+        RegHK(condFn, "Left", (*) => MouseMove(-speed, 0, 0, "R"))
+        RegHK(condFn, "Right", (*) => MouseMove(speed, 0, 0, "R"))
+        RegHK(condFn, "Up", (*) => MouseMove(0, -speed, 0, "R"))
+        RegHK(condFn, "Down", (*) => MouseMove(0, speed, 0, "R"))
+
+        RegHK(condFn, "+Left", (*) => MouseMove(-slowSpeed, 0, 0, "R"))
+        RegHK(condFn, "+Right", (*) => MouseMove(slowSpeed, 0, 0, "R"))
+        RegHK(condFn, "+Up", (*) => MouseMove(0, -slowSpeed, 0, "R"))
+        RegHK(condFn, "+Down", (*) => MouseMove(0, slowSpeed, 0, "R"))
+
+        RegHK(condFn, "^Left", (*) => MouseMove(-fastSpeed, 0, 0, "R"))
+        RegHK(condFn, "^Right", (*) => MouseMove(fastSpeed, 0, 0, "R"))
+        RegHK(condFn, "^Up", (*) => MouseMove(0, -fastSpeed, 0, "R"))
+        RegHK(condFn, "^Down", (*) => MouseMove(0, fastSpeed, 0, "R"))
+    }
+
+    RegHK(condFn, "!Up", (*) => Click("WheelUp"))
+    RegHK(condFn, "!Down", (*) => Click("WheelDown"))
+
+    if (bindLeftClick != "")
+        RegHK(condFn, bindLeftClick, (*) => Click("Left"))
+    if (bindLeftClickAlt != "" && bindLeftClickAlt != bindLeftClick)
+        RegHK(condFn, bindLeftClickAlt, (*) => Click("Left"))
+    if (bindRightClick != "")
+        RegHK(condFn, bindRightClick, (*) => Click("Right"))
+    if (bindScrollUp != "")
+        RegHK(condFn, bindScrollUp, (*) => Click("WheelUp"))
+    if (bindScrollDown != "")
+        RegHK(condFn, bindScrollDown, (*) => Click("WheelDown"))
+    if (bindCapsToggle != "")
+        RegHK(condFn, bindCapsToggle, (*) => SetCapsLockState(!GetKeyState("CapsLock", "T")))
+
+    if (bindDragToggle != "")
+        RegHK(condFn, bindDragToggle, ToggleDrag)
+    if (bindScrollLeft != "")
+        RegHK(condFn, bindScrollLeft, (*) => Click("WheelLeft"))
+    if (bindScrollRight != "")
+        RegHK(condFn, bindScrollRight, (*) => Click("WheelRight"))
+    if (bindUnlock != "")
+        RegHK(condFn, bindUnlock, UnlockMouseMode)
+
+    Loop 9 {
+        n := A_Index
+        RegHK(condFn, String(n), ((num, *) => CenterOnMonitor(num)).Bind(n))
+    }
+    HotIf()
 }
 
-Hotkey("!Up", (*) => Click("WheelUp"))
-Hotkey("!Down", (*) => Click("WheelDown"))
-
-if (bindLeftClick != "")
-    Hotkey(bindLeftClick, (*) => Click("Left"))
-if (bindLeftClickAlt != "" && bindLeftClickAlt != bindLeftClick)
-    Hotkey(bindLeftClickAlt, (*) => Click("Left"))
-if (bindRightClick != "")
-    Hotkey(bindRightClick, (*) => Click("Right"))
-if (bindScrollUp != "")
-    Hotkey(bindScrollUp, (*) => Click("WheelUp"))
-if (bindScrollDown != "")
-    Hotkey(bindScrollDown, (*) => Click("WheelDown"))
-if (bindCapsToggle != "")
-    Hotkey(bindCapsToggle, (*) => SetCapsLockState(!GetKeyState("CapsLock", "T")))
-
-if (bindDragToggle != "")
-    Hotkey(bindDragToggle, ToggleDrag)
-if (bindScrollLeft != "")
-    Hotkey(bindScrollLeft, (*) => Click("WheelLeft"))
-if (bindScrollRight != "")
-    Hotkey(bindScrollRight, (*) => Click("WheelRight"))
-if (bindUnlock != "")
-    Hotkey(bindUnlock, UnlockMouseMode)
-
-Loop 9 {
-    n := A_Index
-    Hotkey(String(n), ((num, *) => CenterOnMonitor(num)).Bind(n))
+RegHK(condFn, keyName, callback) {
+    global registeredHotkeys
+    if (condFn != "")
+        HotIf(condFn)
+    else
+        HotIf()
+    Hotkey(keyName, callback, "On")
+    registeredHotkeys.Push([condFn, keyName])
 }
-HotIf()
 
 CenterOnMonitor(n) {
     target := "\\.\DISPLAY" n
@@ -542,7 +581,7 @@ ShowSettingsGui() {
         }
 
         settingsGui.Destroy()
-        Reload()
+        LoadConfigAndApply()
     }
 
     settingsGui.Show()
