@@ -38,6 +38,7 @@ winget install AutoHotkey.AutoHotkey
 | `CapsLock` + `Alt` + `↑` / `↓` | Scroll para cima / baixo |
 | `CapsLock` + `PgUp` / `PgDn` | Scroll para cima / baixo |
 | `CapsLock` + `1`..`9` | Centraliza o cursor no monitor `1`..`9` |
+| `CapsLock` + `Tab` | Liga / desliga o CapsLock (função padrão) |
 
 ## Personalização
 

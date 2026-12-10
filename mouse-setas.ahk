@@ -1,8 +1,9 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 
-; Desativa o CapsLock normal quando usado como modificador
-SetCapsLockState "AlwaysOff"
+; Inicia com CapsLock desligado e impede ativação ao pressionar sozinho
+SetCapsLockState "Off"
+CapsLock::return
 
 ; Velocidade base (pixels por passo)
 speed := 70
@@ -28,7 +29,7 @@ Down::MouseMove(0, speed, 0, "R")
 ^Up::MouseMove(0, -fastSpeed, 0, "R")
 ^Down::MouseMove(0, fastSpeed, 0, "R")
 
-; Cliques e scroll
+; Cliques, scroll e CapsLock padrão
 Enter::Click("Left")
 Space::Click("Left")
 Backspace::Click("Right")
@@ -36,6 +37,7 @@ PgUp::Click("WheelUp")
 PgDn::Click("WheelDown")
 !Up::Click("WheelUp")
 !Down::Click("WheelDown")
+Tab::SetCapsLockState(!GetKeyState("CapsLock", "T"))
 
 ; Centralizar cursor no monitor 1..9
 1::CenterOnMonitor(1)
