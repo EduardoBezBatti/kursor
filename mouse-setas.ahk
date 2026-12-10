@@ -20,6 +20,8 @@ bindScrollDown := IniRead(iniFile, "Binds", "ScrollDown", "PgDn")
 bindCapsToggle := IniRead(iniFile, "Binds", "CapsToggle", "Tab")
 
 mouseLocked := false
+isMainKeyDown := false
+lastTapTick := 0
 
 ; Menu da bandeja (System Tray)
 A_TrayMenu.Delete()
@@ -38,14 +40,28 @@ badgeGui.MarginY := 4
 badgeGui.Add("Text", , "MOUSE")
 
 Hotkey("*" mainKey, OnMainKeyDown)
-Hotkey("*" mainKey " up", (*) => UpdateMouseBadge())
+Hotkey("*" mainKey " up", OnMainKeyUp)
 
 OnMainKeyDown(*) {
-    global mouseLocked, mainKey
-    if (A_PriorHotkey = "*" mainKey " up" && A_TimeSincePriorHotkey <= 300) {
+    global mouseLocked, isMainKeyDown, lastTapTick
+    if (isMainKeyDown)
+        return
+    isMainKeyDown := true
+
+    now := A_TickCount
+    if (now - lastTapTick <= 300) {
         mouseLocked := !mouseLocked
+        lastTapTick := 0
+    } else {
+        lastTapTick := now
     }
     UpdateMouseBadge(true)
+}
+
+OnMainKeyUp(*) {
+    global isMainKeyDown
+    isMainKeyDown := false
+    UpdateMouseBadge()
 }
 
 IsMouseModeActive() => GetKeyState(mainKey, "P") || mouseLocked
@@ -139,21 +155,14 @@ ShowSettingsGui() {
     settingsGui.Add("Text", "xs y+8 w160", "Rápido (Ctrl):")
     edtFast := settingsGui.Add("Edit", "x+8 w80 Number", fastSpeed)
 
-    settingsGui.Add("Text", "xs y+18", "Atalhos no Modo Mouse (nome da tecla AHK):")
-    settingsGui.Add("Text", "xs y+10 w160", "Tecla principal:")
-    edtMainKey := settingsGui.Add("Edit", "x+8 w120", mainKey)
-    settingsGui.Add("Text", "xs y+8 w160", "Clique esquerdo:")
-    edtLeft := settingsGui.Add("Edit", "x+8 w120", bindLeftClick)
-    settingsGui.Add("Text", "xs y+8 w160", "Clique esquerdo (alt):")
-    edtLeftAlt := settingsGui.Add("Edit", "x+8 w120", bindLeftClickAlt)
-    settingsGui.Add("Text", "xs y+8 w160", "Clique direito:")
-    edtRight := settingsGui.Add("Edit", "x+8 w120", bindRightClick)
-    settingsGui.Add("Text", "xs y+8 w160", "Scroll cima:")
-    edtScrollUp := settingsGui.Add("Edit", "x+8 w120", bindScrollUp)
-    settingsGui.Add("Text", "xs y+8 w160", "Scroll baixo:")
-    edtScrollDown := settingsGui.Add("Edit", "x+8 w120", bindScrollDown)
-    settingsGui.Add("Text", "xs y+8 w160", "Alternar CapsLock:")
-    edtCapsToggle := settingsGui.Add("Edit", "x+8 w120", bindCapsToggle)
+    settingsGui.Add("Text", "xs y+18", "Atalhos no Modo Mouse (clique e pressione a tecla):")
+    btnMainKey := AddBindRow(settingsGui, "Tecla principal:", mainKey)
+    btnLeft := AddBindRow(settingsGui, "Clique esquerdo:", bindLeftClick)
+    btnLeftAlt := AddBindRow(settingsGui, "Clique esquerdo (alt):", bindLeftClickAlt)
+    btnRight := AddBindRow(settingsGui, "Clique direito:", bindRightClick)
+    btnScrollUp := AddBindRow(settingsGui, "Scroll cima:", bindScrollUp)
+    btnScrollDown := AddBindRow(settingsGui, "Scroll baixo:", bindScrollDown)
+    btnCapsToggle := AddBindRow(settingsGui, "Alternar CapsLock:", bindCapsToggle)
 
     chkStartup := settingsGui.Add("Checkbox", "xs y+16", "Executar ao iniciar com o Windows")
     chkStartup.Value := FileExist(startupLink) ? 1 : 0
@@ -169,13 +178,13 @@ ShowSettingsGui() {
         IniWrite(edtSlow.Value, iniFile, "Speed", "Slow")
         IniWrite(edtFast.Value, iniFile, "Speed", "Fast")
 
-        IniWrite(Trim(edtMainKey.Value), iniFile, "Binds", "MainKey")
-        IniWrite(Trim(edtLeft.Value), iniFile, "Binds", "LeftClick")
-        IniWrite(Trim(edtLeftAlt.Value), iniFile, "Binds", "LeftClickAlt")
-        IniWrite(Trim(edtRight.Value), iniFile, "Binds", "RightClick")
-        IniWrite(Trim(edtScrollUp.Value), iniFile, "Binds", "ScrollUp")
-        IniWrite(Trim(edtScrollDown.Value), iniFile, "Binds", "ScrollDown")
-        IniWrite(Trim(edtCapsToggle.Value), iniFile, "Binds", "CapsToggle")
+        IniWrite(btnMainKey.Text, iniFile, "Binds", "MainKey")
+        IniWrite(btnLeft.Text, iniFile, "Binds", "LeftClick")
+        IniWrite(btnLeftAlt.Text, iniFile, "Binds", "LeftClickAlt")
+        IniWrite(btnRight.Text, iniFile, "Binds", "RightClick")
+        IniWrite(btnScrollUp.Text, iniFile, "Binds", "ScrollUp")
+        IniWrite(btnScrollDown.Text, iniFile, "Binds", "ScrollDown")
+        IniWrite(btnCapsToggle.Text, iniFile, "Binds", "CapsToggle")
 
         if (chkStartup.Value) {
             FileCreateShortcut(A_ScriptFullPath, startupLink)
@@ -188,4 +197,21 @@ ShowSettingsGui() {
     }
 
     settingsGui.Show()
+}
+
+AddBindRow(guiObj, labelText, currentKey) {
+    guiObj.Add("Text", "xs y+8 w160", labelText)
+    btn := guiObj.Add("Button", "x+8 w140", currentKey)
+    btn.OnEvent("Click", (ctrl, *) => CaptureKey(ctrl))
+    return btn
+}
+
+CaptureKey(btn) {
+    prev := btn.Text
+    btn.Text := "Pressione uma tecla..."
+    ih := InputHook("L0")
+    ih.KeyOpt("{All}", "E")
+    ih.Start()
+    ih.Wait()
+    btn.Text := (ih.EndKey != "" && ih.EndKey != "Escape") ? ih.EndKey : prev
 }
