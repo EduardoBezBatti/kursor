@@ -9,7 +9,7 @@ DllCall("LoadLibrary", "str", "gdiplus")
 gdipSi := Buffer(A_PtrSize = 8 ? 24 : 16, 0)
 NumPut("uint", 1, gdipSi, 0)
 DllCall("gdiplus\GdiplusStartup", "ptr*", &gdipToken := 0, "ptr", gdipSi, "ptr", 0)
-OnExit((*) => (gdipToken ? DllCall("gdiplus\GdiplusShutdown", "ptr", gdipToken) : 0))
+OnExit((*) => (gdipToken ? DllCall("gdiplus\GdiplusShutdown", "ptr", gdipToken) : 0, 0))
 
 mouseLocked := false
 isDragging := false
