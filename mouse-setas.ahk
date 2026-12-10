@@ -120,13 +120,16 @@ StartGradualMove(*) {
 
 GradualTick() {
     global gradStartTick, gradTimerRunning, gradType, gradV0, gradVMax, gradCurve, gradRampMs
+    global bindMoveLeft, bindMoveRight, bindMoveUp, bindMoveDown
     if (!IsMouseModeActive()) {
         gradTimerRunning := false
         SetTimer(GradualTick, 0)
         return
     }
-    l := GetKeyState("Left", "P"), r := GetKeyState("Right", "P")
-    u := GetKeyState("Up", "P"), d := GetKeyState("Down", "P")
+    l := (bindMoveLeft != "" && GetKeyState(bindMoveLeft, "P"))
+    r := (bindMoveRight != "" && GetKeyState(bindMoveRight, "P"))
+    u := (bindMoveUp != "" && GetKeyState(bindMoveUp, "P"))
+    d := (bindMoveDown != "" && GetKeyState(bindMoveDown, "P"))
     if (!l && !r && !u && !d) {
         gradTimerRunning := false
         SetTimer(GradualTick, 0)
@@ -146,6 +149,7 @@ LoadConfigAndApply() {
     global gradType, gradV0, gradVMax, gradCurve, gradRampMs
     global bindLeftClick, bindLeftClickAlt, bindRightClick, bindScrollUp, bindScrollDown, bindCapsToggle
     global bindDragToggle, bindScrollLeft, bindScrollRight, bindUnlock, showBadge
+    global bindMoveUp, bindMoveDown, bindMoveLeft, bindMoveRight
     global registeredHotkeys, gradTimerRunning, mouseLocked, isDragging
 
     gradTimerRunning := false
@@ -196,6 +200,11 @@ LoadConfigAndApply() {
     bindScrollRight := IniRead(iniFile, "Binds", "ScrollRight", "")
     bindUnlock := IniRead(iniFile, "Binds", "Unlock", "")
 
+    bindMoveUp := IniRead(iniFile, "Binds", "MoveUp", "Up")
+    bindMoveDown := IniRead(iniFile, "Binds", "MoveDown", "Down")
+    bindMoveLeft := IniRead(iniFile, "Binds", "MoveLeft", "Left")
+    bindMoveRight := IniRead(iniFile, "Binds", "MoveRight", "Right")
+
     showBadge := Integer(IniRead(iniFile, "UI", "ShowBadge", 1))
     UpdateMouseBadge()
 
@@ -203,30 +212,29 @@ LoadConfigAndApply() {
     RegHK("", "*" mainKey " up", OnMainKeyUp)
 
     condFn := (*) => IsMouseModeActive()
-    if (speedMode = "Gradual") {
-        RegHK(condFn, "*Left", StartGradualMove)
-        RegHK(condFn, "*Right", StartGradualMove)
-        RegHK(condFn, "*Up", StartGradualMove)
-        RegHK(condFn, "*Down", StartGradualMove)
-    } else {
-        RegHK(condFn, "Left", (*) => MouseMove(-speed, 0, 0, "R"))
-        RegHK(condFn, "Right", (*) => MouseMove(speed, 0, 0, "R"))
-        RegHK(condFn, "Up", (*) => MouseMove(0, -speed, 0, "R"))
-        RegHK(condFn, "Down", (*) => MouseMove(0, speed, 0, "R"))
-
-        RegHK(condFn, "+Left", (*) => MouseMove(-slowSpeed, 0, 0, "R"))
-        RegHK(condFn, "+Right", (*) => MouseMove(slowSpeed, 0, 0, "R"))
-        RegHK(condFn, "+Up", (*) => MouseMove(0, -slowSpeed, 0, "R"))
-        RegHK(condFn, "+Down", (*) => MouseMove(0, slowSpeed, 0, "R"))
-
-        RegHK(condFn, "^Left", (*) => MouseMove(-fastSpeed, 0, 0, "R"))
-        RegHK(condFn, "^Right", (*) => MouseMove(fastSpeed, 0, 0, "R"))
-        RegHK(condFn, "^Up", (*) => MouseMove(0, -fastSpeed, 0, "R"))
-        RegHK(condFn, "^Down", (*) => MouseMove(0, fastSpeed, 0, "R"))
+    moveDirs := [
+        [bindMoveLeft, -1, 0],
+        [bindMoveRight, 1, 0],
+        [bindMoveUp, 0, -1],
+        [bindMoveDown, 0, 1]
+    ]
+    for dir in moveDirs {
+        key := dir[1], dx := dir[2], dy := dir[3]
+        if (key = "")
+            continue
+        if (speedMode = "Gradual") {
+            RegHK(condFn, "*" key, StartGradualMove)
+        } else {
+            RegHK(condFn, key, ((x, y, *) => MouseMove(x * speed, y * speed, 0, "R")).Bind(dx, dy))
+            RegHK(condFn, "+" key, ((x, y, *) => MouseMove(x * slowSpeed, y * slowSpeed, 0, "R")).Bind(dx, dy))
+            RegHK(condFn, "^" key, ((x, y, *) => MouseMove(x * fastSpeed, y * fastSpeed, 0, "R")).Bind(dx, dy))
+        }
     }
 
-    RegHK(condFn, "!Up", (*) => Click("WheelUp"))
-    RegHK(condFn, "!Down", (*) => Click("WheelDown"))
+    if (bindMoveUp != "")
+        RegHK(condFn, "!" bindMoveUp, (*) => Click("WheelUp"))
+    if (bindMoveDown != "")
+        RegHK(condFn, "!" bindMoveDown, (*) => Click("WheelDown"))
 
     if (bindLeftClick != "")
         RegHK(condFn, bindLeftClick, (*) => Click("Left"))
@@ -293,6 +301,7 @@ ShowSettingsGui() {
     global gradType, gradV0, gradVMax, gradCurve, gradRampMs
     global bindLeftClick, bindLeftClickAlt, bindRightClick, bindScrollUp, bindScrollDown, bindCapsToggle
     global bindDragToggle, bindScrollLeft, bindScrollRight, bindUnlock
+    global bindMoveUp, bindMoveDown, bindMoveLeft, bindMoveRight
 
     settingsGui := Gui("-MaximizeBox", "mouse-setas — Configurações")
     settingsGui.SetFont("s9", "Segoe UI")
@@ -329,25 +338,45 @@ ShowSettingsGui() {
     settingsGui.Add("Text", "xs+12 y+6 w130", "Tempo rampa (ms):")
     edtRamp := settingsGui.Add("Edit", "x+6 w65 Number", gradRampMs)
 
-    ; Coluna direita: Binds
-    settingsGui.Add("Text", "ym+52 x325 Section", "Atalhos (clique para definir; Del limpa):")
-    btnMainKey := AddBindRow(settingsGui, "Tecla principal:", mainKey, false)
-    btnLeft := AddBindRow(settingsGui, "Clique esquerdo:", bindLeftClick)
-    btnLeftAlt := AddBindRow(settingsGui, "Clique esquerdo (alt):", bindLeftClickAlt)
-    btnRight := AddBindRow(settingsGui, "Clique direito:", bindRightClick)
-    btnScrollUp := AddBindRow(settingsGui, "Scroll cima:", bindScrollUp)
-    btnScrollDown := AddBindRow(settingsGui, "Scroll baixo:", bindScrollDown)
-    btnCapsToggle := AddBindRow(settingsGui, "Alternar CapsLock:", bindCapsToggle)
+    ; Coluna direita: Binds em abas
+    tabBinds := settingsGui.Add("Tab3", "ym+52 x325 w316 h368 +0x02000000", ["Atalhos", "Movimento"])
 
-    settingsGui.Add("Text", "xs y+10", "Binds opcionais:")
-    btnDrag := AddBindRow(settingsGui, "Arrastar (Drag):", bindDragToggle)
-    btnScrollLeft := AddBindRow(settingsGui, "Scroll esquerda:", bindScrollLeft)
-    btnScrollRight := AddBindRow(settingsGui, "Scroll direita:", bindScrollRight)
-    btnUnlock := AddBindRow(settingsGui, "Sair do Lock:", bindUnlock)
+    ; Aba 1 (Atalhos) com área rolável (filha direta do Tab3 com WS_CLIPCHILDREN)
+    tabBinds.UseTab(1)
+    scrollGui := Gui("-Caption +0x200000 +0x04000000 +0x02000000 +Parent" tabBinds.Hwnd)
+    scrollGui.BackColor := "FFFFFF"
+    scrollGui.SetFont("s9", "Segoe UI")
+    scrollGui.MarginX := 6
+    scrollGui.MarginY := 4
 
-    chkShowBadge := settingsGui.Add("Checkbox", "xs y+12", 'Mostrar badge "MOUSE" na tela')
+    scrollGui.Add("Text", "x6 y4 Section", "Clique para definir (Del limpa):")
+    btnMainKey := AddBindRow(scrollGui, "Tecla principal:", mainKey, false)
+    btnLeft := AddBindRow(scrollGui, "Clique esquerdo:", bindLeftClick)
+    btnLeftAlt := AddBindRow(scrollGui, "Clique esquerdo (alt):", bindLeftClickAlt)
+    btnRight := AddBindRow(scrollGui, "Clique direito:", bindRightClick)
+    btnScrollUp := AddBindRow(scrollGui, "Scroll cima:", bindScrollUp)
+    btnScrollDown := AddBindRow(scrollGui, "Scroll baixo:", bindScrollDown)
+    btnCapsToggle := AddBindRow(scrollGui, "Alternar CapsLock:", bindCapsToggle)
+
+    scrollGui.Add("Text", "xs y+8", "Binds opcionais:")
+    btnDrag := AddBindRow(scrollGui, "Arrastar (Drag):", bindDragToggle)
+    btnScrollLeft := AddBindRow(scrollGui, "Scroll esquerda:", bindScrollLeft)
+    btnScrollRight := AddBindRow(scrollGui, "Scroll direita:", bindScrollRight)
+    btnUnlock := AddBindRow(scrollGui, "Sair do Lock:", bindUnlock)
+
+    tabBinds.UseTab(2)
+    settingsGui.Add("Text", "x337 y90 Section", "Teclas para mover o mouse (clique para definir):")
+    btnMoveUp := AddBindRow(settingsGui, "Mover para cima:", bindMoveUp, false)
+    btnMoveDown := AddBindRow(settingsGui, "Mover para baixo:", bindMoveDown, false)
+    btnMoveLeft := AddBindRow(settingsGui, "Mover para esquerda:", bindMoveLeft, false)
+    btnMoveRight := AddBindRow(settingsGui, "Mover para direita:", bindMoveRight, false)
+    settingsGui.Add("Text", "xs y+14 w280 c666666", "Padrão: Up, Down, Left, Right.`nExemplos: W / S / A / D ou I / K / J / L.`n`nNo modo fixo, Shift e Ctrl continuam ajustando a velocidade. Alt + Cima/Baixo continua fazendo scroll.")
+
+    tabBinds.UseTab()
+
+    chkShowBadge := settingsGui.Add("Checkbox", "x325 y438", 'Mostrar badge "MOUSE" na tela')
     chkShowBadge.Value := showBadge
-    chkStartup := settingsGui.Add("Checkbox", "xs y+6", "Executar ao iniciar com o Windows")
+    chkStartup := settingsGui.Add("Checkbox", "x325 y+6", "Executar ao iniciar com o Windows")
     chkStartup.Value := FileExist(startupLink) ? 1 : 0
 
     btnSave := settingsGui.Add("Button", "x16 y+14 w130 Default", "Salvar e Aplicar")
@@ -364,7 +393,90 @@ ShowSettingsGui() {
 
     btnSave.OnEvent("Click", (*) => SaveSettings())
     btnReset.OnEvent("Click", (*) => ResetDefaults())
-    btnCancel.OnEvent("Click", (*) => settingsGui.Destroy())
+    btnCancel.OnEvent("Click", (*) => (CleanupScrollHooks(), settingsGui.Destroy()))
+    settingsGui.OnEvent("Close", (*) => CleanupScrollHooks())
+    tabBinds.OnEvent("Change", (*) => (
+        tabBinds.Value = 1
+            ? (scrollGui.Show("NoActivate"), DllCall("RedrawWindow", "ptr", scrollGui.Hwnd, "ptr", 0, "ptr", 0, "uint", 0x0585))
+            : scrollGui.Hide()
+    ))
+
+    scrollPos := 0
+    scrollMax := 0
+    scrollViewH := 0
+
+    InitScrollArea() {
+        rcView := Buffer(16, 0)
+        DllCall("GetClientRect", "ptr", scrollGui.Hwnd, "ptr", rcView)
+        scrollViewH := NumGet(rcView, 12, "int")
+
+        rcLast := Buffer(16, 0)
+        DllCall("GetWindowRect", "ptr", btnUnlock.Hwnd, "ptr", rcLast)
+        DllCall("MapWindowPoints", "ptr", 0, "ptr", scrollGui.Hwnd, "ptr", rcLast, "uint", 2)
+        contentH := NumGet(rcLast, 12, "int") + 8
+
+        scrollMax := Max(0, contentH - scrollViewH)
+        si := Buffer(28, 0)
+        NumPut("uint", 28, "uint", 0x7, "int", 0, "int", Max(0, contentH - 1), "uint", scrollViewH, "int", 0, si)
+        DllCall("SetScrollInfo", "ptr", scrollGui.Hwnd, "int", 1, "ptr", si, "int", 1)
+    }
+
+    ApplyScroll(newPos) {
+        newPos := Max(0, Min(scrollMax, newPos))
+        if (newPos = scrollPos)
+            return
+        dy := scrollPos - newPos
+        scrollPos := newPos
+        si := Buffer(28, 0)
+        NumPut("uint", 28, "uint", 0x4, si)
+        NumPut("int", scrollPos, si, 20)
+        DllCall("SetScrollInfo", "ptr", scrollGui.Hwnd, "int", 1, "ptr", si, "int", 1)
+        DllCall("ScrollWindowEx", "ptr", scrollGui.Hwnd, "int", 0, "int", dy, "ptr", 0, "ptr", 0, "ptr", 0, "ptr", 0, "uint", 0x7)
+    }
+
+    OnScrollV(wParam, lParam, msg, hwnd) {
+        if (hwnd != scrollGui.Hwnd)
+            return
+        sbCode := wParam & 0xFFFF
+        step := Max(24, Round(scrollViewH / 8))
+        newPos := scrollPos
+        if (sbCode = 0)
+            newPos -= step
+        else if (sbCode = 1)
+            newPos += step
+        else if (sbCode = 2)
+            newPos -= scrollViewH
+        else if (sbCode = 3)
+            newPos += scrollViewH
+        else if (sbCode = 5) {
+            si := Buffer(28, 0)
+            NumPut("uint", 28, "uint", 0x10, si)
+            DllCall("GetScrollInfo", "ptr", scrollGui.Hwnd, "int", 1, "ptr", si)
+            newPos := NumGet(si, 24, "int")
+        }
+        ApplyScroll(newPos)
+    }
+
+    OnScrollWheel(wParam, lParam, msg, hwnd) {
+        if (tabBinds.Value != 1 || scrollMax <= 0)
+            return
+        if (!WinActive(settingsGui.Hwnd))
+            return
+        ptX := (lParam & 0xFFFF) << 48 >> 48
+        ptY := ((lParam >> 16) & 0xFFFF) << 48 >> 48
+        rc := Buffer(16, 0)
+        DllCall("GetWindowRect", "ptr", scrollGui.Hwnd, "ptr", rc)
+        if (ptX >= NumGet(rc, 0, "int") && ptX <= NumGet(rc, 8, "int") && ptY >= NumGet(rc, 4, "int") && ptY <= NumGet(rc, 12, "int")) {
+            delta := (wParam >> 16) << 48 >> 48
+            ApplyScroll(scrollPos - Round(delta / 120 * 36))
+            return 0
+        }
+    }
+
+    CleanupScrollHooks() {
+        OnMessage(0x0115, OnScrollV, 0)
+        OnMessage(0x020A, OnScrollWheel, 0)
+    }
 
     UpdateModeControls() {
         isGrad := radGradual.Value
@@ -546,6 +658,10 @@ ShowSettingsGui() {
         btnScrollLeft.Text := "(Desativado)"
         btnScrollRight.Text := "(Desativado)"
         btnUnlock.Text := "(Desativado)"
+        btnMoveUp.Text := "Up"
+        btnMoveDown.Text := "Down"
+        btnMoveLeft.Text := "Left"
+        btnMoveRight.Text := "Right"
         chkShowBadge.Value := 1
         UpdateModeControls()
     }
@@ -573,6 +689,10 @@ ShowSettingsGui() {
         IniWrite(NormBind(btnScrollLeft.Text), iniFile, "Binds", "ScrollLeft")
         IniWrite(NormBind(btnScrollRight.Text), iniFile, "Binds", "ScrollRight")
         IniWrite(NormBind(btnUnlock.Text), iniFile, "Binds", "Unlock")
+        IniWrite(NormBind(btnMoveUp.Text), iniFile, "Binds", "MoveUp")
+        IniWrite(NormBind(btnMoveDown.Text), iniFile, "Binds", "MoveDown")
+        IniWrite(NormBind(btnMoveLeft.Text), iniFile, "Binds", "MoveLeft")
+        IniWrite(NormBind(btnMoveRight.Text), iniFile, "Binds", "MoveRight")
 
         IniWrite(chkShowBadge.Value, iniFile, "UI", "ShowBadge")
 
@@ -582,11 +702,17 @@ ShowSettingsGui() {
             FileDelete(startupLink)
         }
 
+        CleanupScrollHooks()
         settingsGui.Destroy()
         LoadConfigAndApply()
     }
 
+    OnMessage(0x0115, OnScrollV)
+    OnMessage(0x020A, OnScrollWheel)
     settingsGui.Show()
+    scrollGui.Show("NoActivate x6 y26 w304 h334")
+    InitScrollArea()
+    DllCall("RedrawWindow", "ptr", scrollGui.Hwnd, "ptr", 0, "ptr", 0, "uint", 0x0585)
     UpdateModeControls()
 }
 
@@ -599,9 +725,9 @@ DrawGdipText(pG, txt, pFont, pBrush, pFmt, x, y, w, h) {
 NormBind(val) => (val = "(Desativado)") ? "" : val
 
 AddBindRow(guiObj, labelText, currentKey, allowClear := true) {
-    guiObj.Add("Text", "xs y+5 w145", labelText)
+    guiObj.Add("Text", "xs y+3 w138", labelText)
     display := (currentKey = "") ? "(Desativado)" : currentKey
-    btn := guiObj.Add("Button", "x+6 w130", display)
+    btn := guiObj.Add("Button", "x+6 w126", display)
     btn.OnEvent("Click", (ctrl, *) => CaptureKey(ctrl, allowClear))
     return btn
 }
