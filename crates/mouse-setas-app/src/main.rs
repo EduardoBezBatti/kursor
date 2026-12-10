@@ -9,8 +9,8 @@ use badge::BadgeHandle;
 use eframe::egui::{self, Margin, RichText, Rounding, Stroke};
 use egui_plot::{Line, Plot, PlotPoints};
 use mouse_setas_core::{
-    eval_curve, load_config, poll_any_key_down, save_config, AppConfig, CurveType, EngineHandle,
-    EngineStatus, SpeedMode,
+    config_dir, eval_curve, export_config_to, import_config_from, load_config, poll_any_key_down,
+    save_config, AppConfig, CurveType, EngineHandle, EngineStatus, SpeedMode,
 };
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -26,7 +26,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
 };
 
-const WINDOW_TITLE: &str = "mouse-setas — Configurações";
+const WINDOW_TITLE: &str = "Kursor — Configurações";
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/kursor.png");
 
 fn show_settings_window_native() {
     let title: Vec<u16> = WINDOW_TITLE
@@ -46,7 +47,7 @@ struct SingleInstanceGuard(HANDLE);
 
 impl SingleInstanceGuard {
     fn acquire() -> Option<Self> {
-        let name: Vec<u16> = "Local\\MouseSetasSingleInstanceMutex\0"
+        let name: Vec<u16> = "Local\\KursorSingleInstanceMutex\0"
             .encode_utf16()
             .collect();
         unsafe {
@@ -89,13 +90,18 @@ fn main() -> eframe::Result<()> {
 
     let (tx, rx) = mpsc::channel::<TrayAction>();
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([830.0, 710.0])
+        .with_min_inner_size([760.0, 520.0])
+        .with_resizable(true)
+        .with_visible(false)
+        .with_title(WINDOW_TITLE);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(APP_ICON_PNG) {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([830.0, 710.0])
-            .with_min_inner_size([760.0, 520.0])
-            .with_resizable(true)
-            .with_visible(false)
-            .with_title(WINDOW_TITLE),
+        viewport,
         ..Default::default()
     };
 
@@ -191,6 +197,7 @@ struct MouseSetasApp {
     tray: AppTray,
     rx: Receiver<TrayAction>,
     last_status: EngineStatus,
+    window_visible: bool,
     status_msg: Option<String>,
 }
 
@@ -215,6 +222,7 @@ impl MouseSetasApp {
             tray,
             rx,
             last_status: EngineStatus::default(),
+            window_visible: false,
             status_msg: None,
         }
     }
@@ -234,6 +242,7 @@ impl MouseSetasApp {
                     self.draft = load_config();
                     self.startup_enabled = startup::is_startup_enabled();
                     self.status_msg = None;
+                    self.window_visible = true;
                     self.sync_theme(ctx);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -253,12 +262,12 @@ impl MouseSetasApp {
         if st != self.last_status {
             let tip = if st.mouse_active {
                 if st.mouse_locked {
-                    "mouse-setas (MODO MOUSE TRAVADO)"
+                    "Kursor (MODO MOUSE TRAVADO)"
                 } else {
-                    "mouse-setas (MODO MOUSE ATIVO)"
+                    "Kursor (MODO MOUSE ATIVO)"
                 }
             } else {
-                "mouse-setas"
+                "Kursor"
             };
             self.tray.set_tooltip(tip);
             self.last_status = st;
@@ -385,12 +394,19 @@ impl eframe::App for MouseSetasApp {
         self.sync_theme(ctx);
 
         if ctx.input(|i| i.viewport().close_requested()) {
-            self.draft = load_config();
+            let saved = load_config();
+            self.draft = saved.clone();
+            self.engine.update_config(saved);
             self.sync_theme(ctx);
             self.capturing = None;
+            self.window_visible = false;
             self.engine.set_paused_for_capture(false);
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
+        if self.window_visible {
+            ctx.request_repaint_after(Duration::from_millis(80));
         }
 
         self.handle_key_capture(ctx);
@@ -410,7 +426,7 @@ impl eframe::App for MouseSetasApp {
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("mouse-setas")
+                                RichText::new("Kursor")
                                     .size(17.0)
                                     .strong()
                                     .color(p.text_primary),
@@ -434,6 +450,23 @@ impl eframe::App for MouseSetasApp {
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(ev) = theme::cursor_picker_button(
+                            ui,
+                            p,
+                            &mut self.draft.cursor_png_path,
+                            &mut self.draft.cursor_size,
+                            &mut self.draft.cursor_only_in_mouse_mode,
+                        ) {
+                            match ev {
+                                theme::CursorPickerEvent::Changed => {
+                                    self.engine.update_config(self.draft.clone());
+                                }
+                                theme::CursorPickerEvent::Error(e) => {
+                                    self.status_msg = Some(e);
+                                }
+                            }
+                        }
+                        ui.add_space(4.0);
                         if theme::theme_picker_button(ui, p, &mut self.draft.theme) {
                             let new_p = ThemePalette::by_id(&self.draft.theme);
                             theme::apply_theme(ctx, new_p);
@@ -441,11 +474,11 @@ impl eframe::App for MouseSetasApp {
                         }
                         ui.add_space(6.0);
                         let is_grad = self.draft.speed_mode == SpeedMode::Gradual;
-                        if theme::segmented_option(ui, p, is_grad, "Modo gradual", 118.0).clicked()
+                        if theme::segmented_option(ui, p, is_grad, "Modo gradual", 114.0).clicked()
                         {
                             self.draft.speed_mode = SpeedMode::Gradual;
                         }
-                        if theme::segmented_option(ui, p, !is_grad, "Velocidades fixas", 128.0)
+                        if theme::segmented_option(ui, p, !is_grad, "Velocidades fixas", 124.0)
                             .clicked()
                         {
                             self.draft.speed_mode = SpeedMode::Fixed;
@@ -484,14 +517,16 @@ impl eframe::App for MouseSetasApp {
                                 self.capturing = None;
                                 self.engine.set_paused_for_capture(false);
                                 self.status_msg = Some("Salvo e aplicado!".to_string());
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                             }
                         }
                         ui.add_space(4.0);
                         if theme::secondary_button(ui, p, "Cancelar", 92.0).clicked() {
-                            self.draft = load_config();
+                            let saved = load_config();
+                            self.draft = saved.clone();
+                            self.engine.update_config(saved);
                             self.sync_theme(ctx);
                             self.capturing = None;
+                            self.window_visible = false;
                             self.engine.set_paused_for_capture(false);
                             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                         }
@@ -915,6 +950,91 @@ impl eframe::App for MouseSetasApp {
                                     &mut self.startup_enabled,
                                     "Executar ao iniciar com o Windows",
                                 );
+
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("Backup de configurações")
+                                            .size(12.0)
+                                            .strong()
+                                            .color(p.text_primary),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new("%APPDATA%\\Kursor")
+                                                    .size(10.5)
+                                                    .monospace()
+                                                    .color(p.text_muted),
+                                            );
+                                        },
+                                    );
+                                });
+                                ui.add_space(5.0);
+                                ui.horizontal(|ui| {
+                                    let btn_w = (ui.available_width() - 16.0) / 3.0;
+                                    if theme::secondary_button(ui, p, "Baixar config", btn_w)
+                                        .clicked()
+                                    {
+                                        if let Some(dest) = rfd::FileDialog::new()
+                                            .set_title("Baixar / Exportar configurações")
+                                            .set_file_name("kursor-config.toml")
+                                            .add_filter("Configuração TOML", &["toml"])
+                                            .save_file()
+                                        {
+                                            match export_config_to(&self.draft, &dest) {
+                                                Ok(()) => {
+                                                    self.status_msg = Some(
+                                                        "Configurações exportadas com sucesso!"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                                Err(e) => {
+                                                    self.status_msg =
+                                                        Some(format!("Erro ao exportar: {e}"));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if theme::secondary_button(ui, p, "Importar config", btn_w)
+                                        .clicked()
+                                    {
+                                        if let Some(src) = rfd::FileDialog::new()
+                                            .set_title("Importar configurações")
+                                            .add_filter("Configurações", &["toml", "ini"])
+                                            .pick_file()
+                                        {
+                                            match import_config_from(&src) {
+                                                Ok(imported) => {
+                                                    self.draft = imported.clone();
+                                                    self.sync_theme(ctx);
+                                                    let _ = save_config(&imported);
+                                                    self.engine.update_config(imported);
+                                                    self.status_msg = Some(
+                                                        "Configurações importadas e aplicadas!"
+                                                            .to_string(),
+                                                    );
+                                                }
+                                                Err(e) => {
+                                                    self.status_msg = Some(e);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if theme::secondary_button(ui, p, "Abrir pasta", btn_w)
+                                        .clicked()
+                                    {
+                                        let dir = config_dir();
+                                        let _ = std::fs::create_dir_all(&dir);
+                                        let _ = std::process::Command::new("explorer")
+                                            .arg(dir)
+                                            .spawn();
+                                    }
+                                });
                             });
                         });
                     });

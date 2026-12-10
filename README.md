@@ -1,18 +1,24 @@
-# mouse-setas
+<p align="center">
+  <img src="assets/kursor.png" alt="Kursor" width="112" />
+</p>
 
-Aplicativo nativo para Windows escrito em **Rust** para controlar o cursor do mouse, cliques e scroll usando apenas o teclado — ideal para teclados compactos (TKL, 75%, 65%, 60%) ou para reduzir a troca constante entre teclado e mouse.
+<h1 align="center">Kursor</h1>
 
-**Todas as configurações, atalhos e temas são personalizáveis pela interface gráfica (`egui`)** e ficam salvas em `mouse-setas.toml` na mesma pasta do executável *(com importação automática de `mouse-setas.ini` caso você esteja atualizando da versão v1 em AutoHotkey)*.
+<p align="center">
+  Aplicativo nativo em <strong>Rust</strong> para controlar o cursor do mouse, cliques e scroll usando apenas o teclado — com motor de <strong>500 Hz</strong>, curvas estilo RawAccel, cursores personalizados e 10 temas.
+</p>
 
 ---
+
+**Todas as configurações, atalhos, cursor e temas são personalizáveis pela interface gráfica (`egui`)** e ficam salvas automaticamente em `%APPDATA%\Kursor\config.toml` *(com migração automática das versões anteriores `mouse-setas` e suporte a exportar/importar configurações)*.
 
 ## Como usar
 
 ### Opção 1: Executável (Recomendado — não precisa instalar nada)
 
-1. Baixe `mouse-setas.exe` na página de [Releases](https://github.com/EduardoBezBatti/mouse-setas/releases/latest).
-2. Dê dois cliques em `mouse-setas.exe`.
-3. O aplicativo iniciará silenciosamente em segundo plano na bandeja do sistema (ícone verde perto do relógio).
+1. Baixe `Kursor.exe` na página de [Releases](https://github.com/EduardoBezBatti/mouse-setas/releases/latest).
+2. Dê dois cliques em `Kursor.exe`.
+3. O aplicativo iniciará silenciosamente em segundo plano na bandeja do sistema (ícone do **Kursor** perto do relógio).
 4. Dê **dois cliques no ícone da bandeja** (ou botão direito → **Configurações**) para abrir a janela de configurações.
 
 ### Opção 2: Compilando do código-fonte (Rust)
@@ -24,16 +30,17 @@ Aplicativo nativo para Windows escrito em **Rust** para controlar o cursor do mo
 cargo build --release -p mouse-setas-app
 ```
 
-O executável otimizado será gerado em `target\release\mouse-setas.exe`.
+O executável otimizado será gerado em `target\release\Kursor.exe`.
 
 ---
 
-## Novidades da v2.0 (Rewrite em Rust)
+## Principais Recursos
 
-- **Engine nativa em Rust (`Win32 API`):** hook de teclado de baixo nível (`WH_KEYBOARD_LL`), injeção via `SendInput` e loop gradual com `spin_sleep` para movimentos suaves e latência mínima.
-- **Nova interface gráfica (`egui` + `egui_plot`):** layout moderno em cards, switches animados, botões de atalho estilo *keycap*, gráfico ao vivo com preenchimento sob a curva e janela redimensionável/rolável.
+- **Engine nativa em Rust a 500 Hz (`Win32 API`):** hook de teclado de baixo nível (`WH_KEYBOARD_LL`), `SendInput` nativo e loop de movimento gradual a **500 Hz (`2ms`)** com acumulador sub-pixel e normalização de diagonais — deslize ultra-fluido em monitores 60Hz, 144Hz, 240Hz, 280Hz e 360Hz+.
+- **Interface moderna (`egui` + `egui_plot`):** layout em cards com janela redimensionável/rolável, gráfico ao vivo com preenchimento sob a curva, botões de atalho estilo *keycap* e switches animados.
 - **10 temas integrados:** alterne ao vivo pelo botão **Temas** no cabeçalho (`Emerald Dark`, `Cyberpunk`, `Dracula`, `Nord Frost`, `Catppuccin Mocha`, `Tokyo Night`, `Gruvbox Amber`, `Sunset Orange`, `Crimson Red` e `Clean Light`).
-- **Migração automática:** se existir um `mouse-setas.ini` da v1 na pasta do programa, suas binds e velocidades são importadas automaticamente ao iniciar.
+- **Cursores personalizados:** clique no ícone de seta ao lado de **Temas** para escolher entre **8 cursores prontos** (setas estilizadas, Mira Precisão, Anel Minimal, Ponto Gamer) ou **importar qualquer `.png`**, com ajuste de tamanho (`16–96 px`) e opção de aplicar apenas no Modo Mouse.
+- **Armazenamento em `%APPDATA%\Kursor` + Backup:** cria a pasta automaticamente na primeira execução, copia PNGs importados para `%APPDATA%\Kursor\cursors\`, e oferece botões de **Baixar config**, **Importar config** (`.toml` e `.ini` legado) e **Abrir pasta**.
 - **Instância única nativa:** impede múltiplas instâncias simultâneas via Mutex Win32.
 
 ---
@@ -51,7 +58,7 @@ O executável otimizado será gerado em `target\release\mouse-setas.exe`.
 No cabeçalho da janela de **Configurações**, alterne entre:
 
 - **Velocidades fixas:** passos configuráveis para Padrão (`Setas`), Precisão (`Shift + Setas`) e Rápido (`Ctrl + Setas`).
-- **Modo gradual (curva estilo RawAccel):** aceleração suave e contínua (com suporte a diagonais e troca imediata de direção), visualizada em um **gráfico em tempo real**:
+- **Modo gradual (curva estilo RawAccel a 500 Hz):** aceleração suave e contínua (com suporte a diagonais normalizadas e troca imediata de direção), visualizada em um **gráfico em tempo real**:
   - **Linear:** aceleração constante em linha reta.
   - **Power:** começa devagar para precisão e acelera forte no final.
   - **Natural:** acelera rápido no início e estabiliza suavemente no topo.
@@ -87,14 +94,13 @@ No cabeçalho da janela de **Configurações**, alterne entre:
 
 ## Arquitetura do Projeto
 
-O repositório usa um workspace Cargo modular:
-
-- `crates/mouse-setas-core` — Engine desacoplada da UI: configuração (`mouse-setas.toml` + parser legado `.ini`), mapeamento de Virtual-Keys, hook `WH_KEYBOARD_LL`, `SendInput` e curvas de aceleração.
-- `crates/mouse-setas-app` — Aplicativo Windows: bandeja do sistema (`tray-icon`), badge flutuante Win32, inicialização com o Windows (`HKCU\...\Run`), interface `egui` e sistema de temas.
+- `crates/mouse-setas-core` — Engine desacoplada da UI: configuração (`%APPDATA%\Kursor\config.toml` + import/export), cursores integrados e PNG→`HCURSOR`, mapeamento de Virtual-Keys, hook `WH_KEYBOARD_LL`, `SendInput` e loop de 500 Hz com acumulador sub-pixel.
+- `crates/mouse-setas-app` — Aplicativo Windows (`Kursor.exe`): bandeja do sistema (`tray-icon`), badge flutuante Win32, inicialização com o Windows (`HKCU\...\Run`), interface `egui`, 10 temas e seletor de cursor.
+- `assets/` — Ícones oficiais (`kursor.png` e `kursor.ico`).
 - `mouse-setas.ahk` — Script legado da v1 em AutoHotkey v2 mantido como referência histórica.
 
 ---
 
 ## Dicas
 
-- **Janelas como Administrador:** Se o cursor não responder sobre algum programa aberto como Administrador (ex: Gerenciador de Tarefas), execute o `mouse-setas.exe` também como Administrador.
+- **Janelas como Administrador:** Se o cursor não responder sobre algum programa aberto como Administrador (ex: Gerenciador de Tarefas), execute o `Kursor.exe` também como Administrador.

@@ -39,6 +39,7 @@ pub fn move_mouse_rel(dx: i32, dy: i32) {
 
 pub fn click_left() {
     send_mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0);
+    std::thread::sleep(std::time::Duration::from_millis(8));
     send_mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0);
 }
 

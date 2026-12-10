@@ -1,4 +1,5 @@
 use crate::config::{eval_curve, AppConfig, SpeedMode};
+use crate::cursor::{apply_system_cursor, load_cursor_spec, restore_system_cursors, CachedCursor};
 use crate::input::{
     center_on_monitor, click_left, click_right, is_alt_down, is_ctrl_down, is_shift_down,
     mouse_left_down, mouse_left_up, move_mouse_rel, scroll_horizontal, scroll_vertical,
@@ -6,7 +7,8 @@ use crate::input::{
 };
 use crate::keys::key_name_to_vk;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -140,11 +142,95 @@ impl RuntimeState {
     }
 }
 
+enum HookAction {
+    MoveRel(i32, i32),
+    ClickLeft,
+    ClickRight,
+    LeftDown,
+    LeftUp,
+    ScrollVertical(bool),
+    ScrollHorizontal(bool),
+    ToggleCapsLock,
+    CenterMonitor(usize),
+    Shutdown,
+}
+
+#[derive(Default)]
+struct CustomCursorState {
+    cached: Option<CachedCursor>,
+    only_in_mouse_mode: bool,
+    applied: bool,
+}
+
 struct EngineShared {
-    config: RwLock<CompiledConfig>,
+    config: RwLock<Arc<CompiledConfig>>,
     state: Mutex<RuntimeState>,
+    wake_cv: Condvar,
+    action_tx: Mutex<Sender<HookAction>>,
+    custom_cursor: Mutex<CustomCursorState>,
     shutdown: AtomicBool,
     hook_thread_id: AtomicU32,
+}
+
+impl EngineShared {
+    fn config_snapshot(&self) -> Arc<CompiledConfig> {
+        self.config.read().unwrap().clone()
+    }
+
+    fn dispatch(&self, action: HookAction) {
+        if let Ok(tx) = self.action_tx.lock() {
+            let _ = tx.send(action);
+        }
+    }
+}
+
+fn reload_custom_cursor(shared: &EngineShared, cfg: &AppConfig) {
+    let loaded = cfg
+        .cursor_png_path
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+        .and_then(|p| load_cursor_spec(p, cfg.cursor_size).ok());
+
+    let mouse_active = {
+        let st = shared.state.lock().unwrap();
+        st.is_mouse_mode_active()
+    };
+
+    let mut cs = shared.custom_cursor.lock().unwrap();
+    cs.cached = loaded;
+    cs.only_in_mouse_mode = cfg.cursor_only_in_mouse_mode;
+
+    let should_apply = cs.cached.is_some() && (!cs.only_in_mouse_mode || mouse_active);
+    if should_apply {
+        if let Some(ref cur) = cs.cached {
+            if apply_system_cursor(cur).is_ok() {
+                cs.applied = true;
+            }
+        }
+    } else if cs.applied {
+        restore_system_cursors();
+        cs.applied = false;
+    }
+}
+
+fn sync_custom_cursor(shared: &EngineShared) {
+    let mouse_active = {
+        let st = shared.state.lock().unwrap();
+        st.is_mouse_mode_active()
+    };
+
+    let mut cs = shared.custom_cursor.lock().unwrap();
+    let should_apply = cs.cached.is_some() && (!cs.only_in_mouse_mode || mouse_active);
+    if should_apply && !cs.applied {
+        if let Some(ref cur) = cs.cached {
+            if apply_system_cursor(cur).is_ok() {
+                cs.applied = true;
+            }
+        }
+    } else if !should_apply && cs.applied {
+        restore_system_cursors();
+        cs.applied = false;
+    }
 }
 
 static ENGINE_GLOBAL: OnceLock<Arc<EngineShared>> = OnceLock::new();
@@ -153,20 +239,26 @@ pub struct EngineHandle {
     shared: Arc<EngineShared>,
     hook_thread: Option<JoinHandle<()>>,
     gradual_thread: Option<JoinHandle<()>>,
+    action_thread: Option<JoinHandle<()>>,
 }
 
 impl EngineHandle {
     pub fn start(config: AppConfig) -> Self {
-        let compiled = CompiledConfig::from_app(config);
+        let compiled = Arc::new(CompiledConfig::from_app(config));
         if compiled.main_key_vk == Some(VK_CAPITAL.0 as u32) {
             turn_off_capslock_if_on();
         }
+
+        let (tx, rx) = mpsc::channel::<HookAction>();
 
         let shared = ENGINE_GLOBAL
             .get_or_init(|| {
                 Arc::new(EngineShared {
                     config: RwLock::new(compiled.clone()),
                     state: Mutex::new(RuntimeState::default()),
+                    wake_cv: Condvar::new(),
+                    action_tx: Mutex::new(tx.clone()),
+                    custom_cursor: Mutex::new(CustomCursorState::default()),
                     shutdown: AtomicBool::new(false),
                     hook_thread_id: AtomicU32::new(0),
                 })
@@ -174,17 +266,45 @@ impl EngineHandle {
             .clone();
 
         {
-            let mut w = shared.config.write().unwrap();
-            *w = compiled;
+            let mut atx = shared.action_tx.lock().unwrap();
+            *atx = tx;
         }
+        {
+            let mut w = shared.config.write().unwrap();
+            *w = compiled.clone();
+        }
+        reload_custom_cursor(&shared, &compiled.raw);
         shared.shutdown.store(false, Ordering::SeqCst);
+
+        // Dedicated worker executes all SendInput / SetCursorPos calls OFF the WH_KEYBOARD_LL hook thread
+        // so interacting with Kursor's own window via Mouse Mode never stalls or deadlocks the hook.
+        let action_thread = thread::spawn(move || {
+            while let Ok(action) = rx.recv() {
+                match action {
+                    HookAction::MoveRel(dx, dy) => move_mouse_rel(dx, dy),
+                    HookAction::ClickLeft => click_left(),
+                    HookAction::ClickRight => click_right(),
+                    HookAction::LeftDown => mouse_left_down(),
+                    HookAction::LeftUp => mouse_left_up(),
+                    HookAction::ScrollVertical(up) => scroll_vertical(up),
+                    HookAction::ScrollHorizontal(right) => scroll_horizontal(right),
+                    HookAction::ToggleCapsLock => toggle_capslock_os(),
+                    HookAction::CenterMonitor(n) => center_on_monitor(n),
+                    HookAction::Shutdown => break,
+                }
+            }
+        });
 
         let shared_hook = shared.clone();
         let hook_thread = thread::spawn(move || unsafe {
             let tid = GetCurrentThreadId();
             shared_hook.hook_thread_id.store(tid, Ordering::SeqCst);
 
-            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), None, 0);
+            let hinst: windows::Win32::Foundation::HINSTANCE =
+                windows::Win32::System::LibraryLoader::GetModuleHandleW(None)
+                    .unwrap_or_default()
+                    .into();
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), hinst, 0);
 
             if let Ok(hhook) = hook {
                 let mut msg = MSG::default();
@@ -205,12 +325,14 @@ impl EngineHandle {
             shared,
             hook_thread: Some(hook_thread),
             gradual_thread: Some(gradual_thread),
+            action_thread: Some(action_thread),
         }
     }
 
     pub fn update_config(&self, new_config: AppConfig) {
-        let compiled = CompiledConfig::from_app(new_config);
-        if compiled.main_key_vk == Some(VK_CAPITAL.0 as u32) {
+        let compiled = Arc::new(CompiledConfig::from_app(new_config));
+        let main_key_changed = self.shared.config_snapshot().main_key_vk != compiled.main_key_vk;
+        if main_key_changed && compiled.main_key_vk == Some(VK_CAPITAL.0 as u32) {
             turn_off_capslock_if_on();
         }
         {
@@ -219,13 +341,19 @@ impl EngineHandle {
             st.suppressed_vks.fill(false);
             if st.is_dragging {
                 st.is_dragging = false;
-                mouse_left_up();
+                self.shared.dispatch(HookAction::LeftUp);
             }
-            st.mouse_locked = false;
-            st.is_main_key_down = false;
+            if main_key_changed {
+                st.mouse_locked = false;
+                st.is_main_key_down = false;
+            }
         }
-        let mut w = self.shared.config.write().unwrap();
-        *w = compiled;
+        {
+            let mut w = self.shared.config.write().unwrap();
+            *w = compiled.clone();
+        }
+        reload_custom_cursor(&self.shared, &compiled.raw);
+        self.shared.wake_cv.notify_one();
     }
 
     pub fn set_paused_for_capture(&self, paused: bool) {
@@ -237,13 +365,16 @@ impl EngineHandle {
     }
 
     pub fn status(&self) -> EngineStatus {
-        let st = self.shared.state.lock().unwrap();
-        let cfg = self.shared.config.read().unwrap();
+        let (mouse_active, mouse_locked, is_dragging) = {
+            let st = self.shared.state.lock().unwrap();
+            (st.is_mouse_mode_active(), st.mouse_locked, st.is_dragging)
+        };
+        let show_badge = self.shared.config_snapshot().raw.show_badge;
         EngineStatus {
-            mouse_active: st.is_mouse_mode_active(),
-            mouse_locked: st.mouse_locked,
-            is_dragging: st.is_dragging,
-            show_badge: cfg.raw.show_badge,
+            mouse_active,
+            mouse_locked,
+            is_dragging,
+            show_badge,
         }
     }
 
@@ -259,6 +390,15 @@ impl EngineHandle {
             }
             st.clear_held_dirs();
         }
+        {
+            let mut cs = self.shared.custom_cursor.lock().unwrap();
+            if cs.applied {
+                restore_system_cursors();
+                cs.applied = false;
+            }
+        }
+        self.shared.wake_cv.notify_all();
+        self.shared.dispatch(HookAction::Shutdown);
         let tid = self.shared.hook_thread_id.load(Ordering::SeqCst);
         if tid != 0 {
             unsafe {
@@ -277,47 +417,98 @@ impl Drop for EngineHandle {
         if let Some(h) = self.gradual_thread.take() {
             let _ = h.join();
         }
+        if let Some(h) = self.action_thread.take() {
+            let _ = h.join();
+        }
     }
 }
 
 fn gradual_loop(shared: &EngineShared) {
-    let tick = Duration::from_millis(16);
-    while !shared.shutdown.load(Ordering::Relaxed) {
-        spin_sleep::sleep(tick);
+    // 500 Hz (2ms tick) -> guarantees fresh updates on every frame for 144Hz / 240Hz / 280Hz / 360Hz displays
+    let active_tick = Duration::from_micros(2000);
+    let idle_wait = Duration::from_millis(32);
+    let sleeper = spin_sleep::SpinSleeper::default();
 
-        let (running, active, grad_start, l, r, u, d) = {
+    let mut last_tick = Instant::now();
+    let mut was_moving = false;
+    let mut acc_x = 0.0_f64;
+    let mut acc_y = 0.0_f64;
+
+    while !shared.shutdown.load(Ordering::Relaxed) {
+        sync_custom_cursor(shared);
+
+        let motion = {
             let mut st = shared.state.lock().unwrap();
             if !st.grad_running {
-                continue;
+                let (st_after, _) = shared.wake_cv.wait_timeout(st, idle_wait).unwrap();
+                st = st_after;
             }
-            if !st.is_mouse_mode_active() {
+            if !st.grad_running {
+                was_moving = false;
+                acc_x = 0.0;
+                acc_y = 0.0;
+                None
+            } else if !st.is_mouse_mode_active() {
                 st.clear_held_dirs();
-                continue;
+                was_moving = false;
+                acc_x = 0.0;
+                acc_y = 0.0;
+                None
+            } else {
+                let dirs = (st.held_left, st.held_right, st.held_up, st.held_down);
+                if !dirs.0 && !dirs.1 && !dirs.2 && !dirs.3 {
+                    st.grad_running = false;
+                    was_moving = false;
+                    acc_x = 0.0;
+                    acc_y = 0.0;
+                    None
+                } else {
+                    Some((st.grad_start, dirs.0, dirs.1, dirs.2, dirs.3))
+                }
             }
-            let dirs = (st.held_left, st.held_right, st.held_up, st.held_down);
-            if !dirs.0 && !dirs.1 && !dirs.2 && !dirs.3 {
-                st.grad_running = false;
-                continue;
-            }
-            (true, true, st.grad_start, dirs.0, dirs.1, dirs.2, dirs.3)
         };
 
-        if !running || !active {
+        let Some((grad_start, l, r, u, d)) = motion else {
             continue;
+        };
+
+        let now = Instant::now();
+        let dt = if was_moving {
+            now.duration_since(last_tick).as_secs_f64().min(0.05)
+        } else {
+            was_moving = true;
+            0.004
+        };
+        last_tick = now;
+
+        let raw_dx = (r as i32 - l as i32) as f64;
+        let raw_dy = (d as i32 - u as i32) as f64;
+        let len = raw_dx.hypot(raw_dy);
+        if len > 0.0 {
+            let dir_x = raw_dx / len;
+            let dir_y = raw_dy / len;
+
+            let cfg = shared.config_snapshot();
+            let elapsed_ms = grad_start.elapsed().as_secs_f64() * 1000.0;
+            let ramp_ms = (cfg.raw.gradual.ramp_ms.max(1)) as f64;
+            let t = (elapsed_ms / ramp_ms).min(1.0);
+            // eval_curve returns px per 16ms reference tick -> scale to px/second
+            let px_per_sec = eval_curve(t, &cfg.raw.gradual) * (1000.0 / 16.0);
+
+            acc_x += dir_x * px_per_sec * dt;
+            acc_y += dir_y * px_per_sec * dt;
+
+            let move_x = acc_x.trunc() as i32;
+            let move_y = acc_y.trunc() as i32;
+            acc_x -= move_x as f64;
+            acc_y -= move_y as f64;
+
+            if move_x != 0 || move_y != 0 {
+                move_mouse_rel(move_x, move_y);
+            }
         }
 
-        let dx = (r as i32) - (l as i32);
-        let dy = (d as i32) - (u as i32);
-        if dx == 0 && dy == 0 {
-            continue;
-        }
-
-        let cfg = shared.config.read().unwrap();
-        let elapsed_ms = grad_start.elapsed().as_secs_f64() * 1000.0;
-        let ramp_ms = (cfg.raw.gradual.ramp_ms.max(1)) as f64;
-        let t = (elapsed_ms / ramp_ms).min(1.0);
-        let step = eval_curve(t, &cfg.raw.gradual).round() as i32;
-        move_mouse_rel(dx * step, dy * step);
+        sleeper.sleep(active_tick);
     }
 }
 
@@ -348,7 +539,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
     let vk = kbd.vkCode;
     let vk_idx = (vk as usize).min(255);
-    let cfg = shared.config.read().unwrap();
+    let cfg = shared.config_snapshot();
 
     // Always release held direction flags on key-up so keys can never stick
     if is_up {
@@ -401,6 +592,8 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 st.clear_held_dirs();
             }
         }
+        drop(st);
+        shared.wake_cv.notify_one();
         return LRESULT(1);
     }
 
@@ -423,7 +616,6 @@ unsafe extern "system" fn low_level_keyboard_proc(
         return CallNextHookEx(HHOOK::default(), code, wparam, lparam);
     }
 
-    // Helper to mark suppressed
     let mark_suppressed = || {
         let mut st = shared.state.lock().unwrap();
         st.suppressed_vks[vk_idx] = true;
@@ -445,7 +637,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
     if let Some((dx, dy, is_up_key, is_down_key)) = move_dir {
         mark_suppressed();
         if (is_up_key || is_down_key) && is_alt_down() {
-            scroll_vertical(is_up_key);
+            shared.dispatch(HookAction::ScrollVertical(is_up_key));
         } else if cfg.raw.speed_mode == SpeedMode::Gradual {
             let mut st = shared.state.lock().unwrap();
             if dx < 0 {
@@ -464,6 +656,8 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 st.grad_start = Instant::now();
                 st.grad_running = true;
             }
+            drop(st);
+            shared.wake_cv.notify_one();
         } else {
             let step = if is_shift_down() {
                 cfg.raw.speed_slow
@@ -472,7 +666,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
             } else {
                 cfg.raw.speed_normal
             };
-            move_mouse_rel(dx * step, dy * step);
+            shared.dispatch(HookAction::MoveRel(dx * step, dy * step));
         }
         return LRESULT(1);
     }
@@ -481,7 +675,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
     if vk_matches(cfg.left_click_vk, vk) || vk_matches(cfg.left_click_alt_vk, vk) {
         mark_suppressed();
         if !is_repeat {
-            click_left();
+            shared.dispatch(HookAction::ClickLeft);
         }
         return LRESULT(1);
     }
@@ -490,7 +684,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
     if vk_matches(cfg.right_click_vk, vk) {
         mark_suppressed();
         if !is_repeat {
-            click_right();
+            shared.dispatch(HookAction::ClickRight);
         }
         return LRESULT(1);
     }
@@ -498,22 +692,22 @@ unsafe extern "system" fn low_level_keyboard_proc(
     // Scroll Up / Down / Left / Right (allow repeat on hold)
     if vk_matches(cfg.scroll_up_vk, vk) {
         mark_suppressed();
-        scroll_vertical(true);
+        shared.dispatch(HookAction::ScrollVertical(true));
         return LRESULT(1);
     }
     if vk_matches(cfg.scroll_down_vk, vk) {
         mark_suppressed();
-        scroll_vertical(false);
+        shared.dispatch(HookAction::ScrollVertical(false));
         return LRESULT(1);
     }
     if vk_matches(cfg.scroll_left_vk, vk) {
         mark_suppressed();
-        scroll_horizontal(false);
+        shared.dispatch(HookAction::ScrollHorizontal(false));
         return LRESULT(1);
     }
     if vk_matches(cfg.scroll_right_vk, vk) {
         mark_suppressed();
-        scroll_horizontal(true);
+        shared.dispatch(HookAction::ScrollHorizontal(true));
         return LRESULT(1);
     }
 
@@ -521,7 +715,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
     if vk_matches(cfg.caps_toggle_vk, vk) {
         mark_suppressed();
         if !is_repeat {
-            toggle_capslock_os();
+            shared.dispatch(HookAction::ToggleCapsLock);
         }
         return LRESULT(1);
     }
@@ -535,9 +729,9 @@ unsafe extern "system" fn low_level_keyboard_proc(
             let dragging = st.is_dragging;
             drop(st);
             if dragging {
-                mouse_left_down();
+                shared.dispatch(HookAction::LeftDown);
             } else {
-                mouse_left_up();
+                shared.dispatch(HookAction::LeftUp);
             }
         }
         return LRESULT(1);
@@ -548,12 +742,15 @@ unsafe extern "system" fn low_level_keyboard_proc(
         mark_suppressed();
         if !is_repeat {
             let mut st = shared.state.lock().unwrap();
-            if st.is_dragging {
-                st.is_dragging = false;
-                mouse_left_up();
-            }
+            let was_dragging = st.is_dragging;
+            st.is_dragging = false;
             st.mouse_locked = false;
             st.clear_held_dirs();
+            drop(st);
+            if was_dragging {
+                shared.dispatch(HookAction::LeftUp);
+            }
+            shared.wake_cv.notify_one();
         }
         return LRESULT(1);
     }
@@ -563,7 +760,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
         mark_suppressed();
         if !is_repeat {
             let n = (vk - b'0' as u32) as usize;
-            center_on_monitor(n);
+            shared.dispatch(HookAction::CenterMonitor(n));
         }
         return LRESULT(1);
     }

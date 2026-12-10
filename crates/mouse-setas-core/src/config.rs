@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpeedMode {
@@ -91,6 +91,9 @@ impl Default for BindsConfig {
 pub struct AppConfig {
     pub theme: String,
     pub show_badge: bool,
+    pub cursor_png_path: Option<String>,
+    pub cursor_size: u32,
+    pub cursor_only_in_mouse_mode: bool,
     pub speed_mode: SpeedMode,
     pub speed_normal: i32,
     pub speed_slow: i32,
@@ -104,6 +107,9 @@ impl Default for AppConfig {
         Self {
             theme: "emerald_dark".to_string(),
             show_badge: true,
+            cursor_png_path: None,
+            cursor_size: 32,
+            cursor_only_in_mouse_mode: false,
             speed_mode: SpeedMode::Fixed,
             speed_normal: 70,
             speed_slow: 15,
@@ -128,30 +134,121 @@ pub fn eval_curve(t: f64, cfg: &GradualConfig) -> f64 {
     cfg.v0 + (cfg.v_max - cfg.v0) * f
 }
 
-pub fn config_path() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            return dir.join("mouse-setas.toml");
+/// Returns `%APPDATA%\Kursor` (creating it if needed). Falls back to exe dir if `APPDATA` is unset.
+pub fn config_dir() -> PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let trimmed = appdata.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("Kursor");
         }
     }
-    PathBuf::from("mouse-setas.toml")
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.to_path_buf();
+        }
+    }
+    PathBuf::from(".")
+}
+
+pub fn config_path() -> PathBuf {
+    config_dir().join("config.toml")
+}
+
+fn legacy_exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
 }
 
 pub fn load_config() -> AppConfig {
+    let dir = config_dir();
+    let _ = std::fs::create_dir_all(&dir);
     let path = config_path();
+
     if let Ok(content) = std::fs::read_to_string(&path) {
         if let Ok(cfg) = toml::from_str::<AppConfig>(&content) {
             return cfg;
         }
     }
 
-    // Fallback: import legacy mouse-setas.ini from the AHK version if present
-    let ini_path = path.with_extension("ini");
-    if let Ok(ini_content) = std::fs::read_to_string(&ini_path) {
-        return parse_legacy_ini(&ini_content);
+    // First launch in %APPDATA%\Kursor: migrate from %APPDATA%\mouse-setas or legacy exe-dir files
+    let mut initial = AppConfig::default();
+    let mut migrated = false;
+
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let old_appdata = PathBuf::from(appdata.trim())
+            .join("mouse-setas")
+            .join("config.toml");
+        if let Ok(content) = std::fs::read_to_string(&old_appdata) {
+            if let Ok(cfg) = toml::from_str::<AppConfig>(&content) {
+                initial = cfg;
+                migrated = true;
+            }
+        }
     }
 
-    AppConfig::default()
+    if !migrated {
+        if let Some(exe_dir) = legacy_exe_dir() {
+            let legacy_toml = exe_dir.join("mouse-setas.toml");
+            let legacy_ini = exe_dir.join("mouse-setas.ini");
+            if let Ok(content) = std::fs::read_to_string(&legacy_toml) {
+                if let Ok(cfg) = toml::from_str::<AppConfig>(&content) {
+                    initial = cfg;
+                }
+            } else if let Ok(ini_content) = std::fs::read_to_string(&legacy_ini) {
+                initial = parse_legacy_ini(&ini_content);
+            }
+        }
+    }
+
+    // Automatically create config.toml inside %APPDATA%\Kursor on first launch
+    let _ = save_config(&initial);
+    initial
+}
+
+pub fn export_config_to(cfg: &AppConfig, dest: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let content = toml::to_string_pretty(cfg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    std::fs::write(dest, content)
+}
+
+pub fn import_config_from(src: &Path) -> Result<AppConfig, String> {
+    let content =
+        std::fs::read_to_string(src).map_err(|e| format!("Não foi possível ler o arquivo: {e}"))?;
+
+    let is_ini = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map_or(false, |e| e.eq_ignore_ascii_case("ini"));
+
+    if is_ini {
+        return Ok(parse_legacy_ini(&content));
+    }
+
+    toml::from_str::<AppConfig>(&content)
+        .map_err(|e| format!("Arquivo de configuração inválido: {e}"))
+}
+
+/// Copies a user-selected cursor PNG into `%APPDATA%\mouse-setas\cursors\` so it never breaks if the original is moved/deleted.
+pub fn copy_cursor_png_to_appdata(src: &Path) -> Result<String, String> {
+    let cursors_dir = config_dir().join("cursors");
+    std::fs::create_dir_all(&cursors_dir)
+        .map_err(|e| format!("Erro ao criar pasta de cursores: {e}"))?;
+
+    let file_name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("cursor.png");
+    let dest = cursors_dir.join(file_name);
+
+    if src != dest {
+        std::fs::copy(src, &dest)
+            .map_err(|e| format!("Erro ao copiar PNG para AppData: {e}"))?;
+    }
+    Ok(dest.to_string_lossy().to_string())
 }
 
 fn parse_legacy_ini(content: &str) -> AppConfig {
@@ -317,8 +414,7 @@ ShowBadge=0
 }
 
 pub fn save_config(cfg: &AppConfig) -> std::io::Result<()> {
-    let path = config_path();
-    let content = toml::to_string_pretty(cfg)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-    std::fs::write(path, content)
+    let dir = config_dir();
+    std::fs::create_dir_all(&dir)?;
+    export_config_to(cfg, &config_path())
 }

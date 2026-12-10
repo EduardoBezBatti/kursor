@@ -86,7 +86,7 @@ fn run_badge_window(
 ) {
     unsafe {
         let hinstance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
-        let class_name = to_wide("MouseSetasBadgeClass");
+        let class_name = to_wide("KursorBadgeClass");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(badge_wnd_proc),
             hInstance: hinstance,

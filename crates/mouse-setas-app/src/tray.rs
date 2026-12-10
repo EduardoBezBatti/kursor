@@ -1,6 +1,8 @@
 use tray_icon::menu::{Menu, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/kursor.png");
+
 pub struct AppTray {
     tray: TrayIcon,
     pub id_settings: MenuId,
@@ -27,7 +29,7 @@ impl AppTray {
         let icon = build_tray_icon()?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("mouse-setas")
+            .with_tooltip("Kursor")
             .with_icon(icon)
             .build()?;
 
@@ -45,27 +47,9 @@ impl AppTray {
 }
 
 fn build_tray_icon() -> Result<Icon, Box<dyn std::error::Error>> {
-    // 16x16 dark badge with green border/center
-    let size = 16usize;
-    let mut rgba = vec![0u8; size * size * 4];
-    for y in 0..size {
-        for x in 0..size {
-            let idx = (y * size + x) * 4;
-            let border = x == 0 || y == 0 || x == size - 1 || y == size - 1;
-            let cross = (x >= 6 && x <= 9 && y >= 3 && y <= 12)
-                || (y >= 6 && y <= 9 && x >= 3 && x <= 12);
-            if border || cross {
-                rgba[idx] = 0x00;
-                rgba[idx + 1] = 0xE6;
-                rgba[idx + 2] = 0x76;
-                rgba[idx + 3] = 0xFF;
-            } else {
-                rgba[idx] = 0x1E;
-                rgba[idx + 1] = 0x1E;
-                rgba[idx + 2] = 0x1E;
-                rgba[idx + 3] = 0xFF;
-            }
-        }
-    }
-    Ok(Icon::from_rgba(rgba, size as u32, size as u32)?)
+    let img = image::load_from_memory(APP_ICON_PNG)?
+        .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    let (w, h) = img.dimensions();
+    Ok(Icon::from_rgba(img.into_raw(), w, h)?)
 }

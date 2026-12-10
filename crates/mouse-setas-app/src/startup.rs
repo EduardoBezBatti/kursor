@@ -5,7 +5,8 @@ use windows::Win32::System::Registry::{
 };
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const VALUE_NAME: &str = "mouse-setas";
+const VALUE_NAME: &str = "Kursor";
+const LEGACY_VALUE_NAME: &str = "mouse-setas";
 
 fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -43,6 +44,7 @@ pub fn is_startup_enabled() -> bool {
 pub fn set_startup_enabled(enabled: bool) {
     let subkey = to_wide(RUN_KEY);
     let val_name = to_wide(VALUE_NAME);
+    let legacy_name = to_wide(LEGACY_VALUE_NAME);
     unsafe {
         let mut hkey = HKEY::default();
         if RegOpenKeyExW(
@@ -56,6 +58,9 @@ pub fn set_startup_enabled(enabled: bool) {
         {
             return;
         }
+
+        // Clean up legacy startup entry if present
+        let _ = RegDeleteValueW(hkey, PCWSTR(legacy_name.as_ptr()));
 
         if enabled {
             if let Ok(exe) = std::env::current_exe() {

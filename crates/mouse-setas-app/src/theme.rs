@@ -587,3 +587,295 @@ pub fn theme_picker_button(
 
     changed
 }
+
+fn draw_cursor_arrow_icon(
+    painter: &egui::Painter,
+    origin: egui::Pos2,
+    scale: f32,
+    fill: Color32,
+    stroke: Color32,
+) {
+    // Classic Windows pointer silhouette (7 vertices)
+    let pts = [
+        (0.0, 0.0),
+        (0.0, 14.5),
+        (3.6, 11.1),
+        (6.0, 15.8),
+        (8.0, 14.9),
+        (5.6, 10.2),
+        (10.2, 10.0),
+    ]
+    .map(|(x, y)| egui::pos2(origin.x + x * scale, origin.y + y * scale));
+
+    // Single seamless mesh (no internal anti-aliasing seams between triangles)
+    let mut mesh = egui::Mesh::default();
+    for pos in pts {
+        mesh.colored_vertex(pos, fill);
+    }
+    mesh.indices.extend_from_slice(&[
+        0, 1, 2, //
+        0, 2, 5, //
+        0, 5, 6, //
+        2, 3, 4, //
+        2, 4, 5, //
+    ]);
+    painter.add(egui::Shape::mesh(mesh));
+
+    // Clean outline segments without sharp miter spike at the tip
+    let outline = Stroke::new(1.1_f32, stroke);
+    for i in 0..pts.len() {
+        painter.line_segment([pts[i], pts[(i + 1) % pts.len()]], outline);
+    }
+}
+
+pub enum CursorPickerEvent {
+    Changed,
+    Error(String),
+}
+
+/// Renders a Windows-pointer icon button that opens a popup with built-in cursors + PNG import.
+pub fn cursor_picker_button(
+    ui: &mut egui::Ui,
+    p: &ThemePalette,
+    cursor_spec: &mut Option<String>,
+    cursor_size: &mut u32,
+    only_in_mouse_mode: &mut bool,
+) -> Option<CursorPickerEvent> {
+    use mouse_setas_core::{load_cursor_png, BUILTIN_CURSORS};
+
+    let mut event: Option<CursorPickerEvent> = None;
+    let popup_id = ui.make_persistent_id("cursor_picker_popup");
+    let has_custom = cursor_spec.is_some();
+
+    let (rect, mut btn_resp) = ui.allocate_exact_size(Vec2::new(34.0, 28.0), Sense::click());
+    if btn_resp.hovered() {
+        btn_resp = btn_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    btn_resp = btn_resp.on_hover_text("Personalizar cursor");
+
+    let bg = if has_custom {
+        p.accent_tint
+    } else if btn_resp.hovered() {
+        p.bg_control_hover
+    } else {
+        p.bg_control
+    };
+    let border = if has_custom {
+        Stroke::new(1.0_f32, accent_alpha(p.accent, 155))
+    } else {
+        Stroke::new(1.0_f32, p.border_subtle)
+    };
+    ui.painter().rect(rect, Rounding::same(6.0), bg, border);
+
+    // Draw standard Windows pointer icon centered inside the button
+    let icon_origin = egui::pos2(rect.center().x - 5.0, rect.center().y - 7.5);
+    let (arrow_fill, arrow_stroke) = if p.is_light {
+        (Color32::WHITE, Color32::from_rgb(20, 24, 32))
+    } else {
+        (Color32::from_rgb(245, 248, 252), Color32::from_rgb(15, 18, 24))
+    };
+    draw_cursor_arrow_icon(ui.painter(), icon_origin, 0.95, arrow_fill, arrow_stroke);
+
+    if has_custom {
+        ui.painter().circle_filled(
+            egui::pos2(rect.right() - 6.0, rect.top() + 6.0),
+            3.0,
+            p.accent,
+        );
+    }
+
+    if btn_resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &btn_resp,
+        egui::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(235.0);
+            ui.label(
+                egui::RichText::new("ESCOLHER CURSOR")
+                    .size(10.5)
+                    .strong()
+                    .color(p.text_muted),
+            );
+            ui.add_space(4.0);
+
+            // Option 0: Windows Default
+            {
+                let selected = cursor_spec.is_none();
+                let (r, mut resp) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+                if resp.hovered() {
+                    resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+                let fill = if selected {
+                    p.accent_tint
+                } else if resp.hovered() {
+                    p.bg_control_hover
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let stroke = if selected {
+                    Stroke::new(1.0_f32, accent_alpha(p.accent, 140))
+                } else {
+                    Stroke::NONE
+                };
+                ui.painter().rect(r, Rounding::same(6.0), fill, stroke);
+                draw_cursor_arrow_icon(
+                    ui.painter(),
+                    egui::pos2(r.left() + 10.0, r.center().y - 6.5),
+                    0.82,
+                    Color32::WHITE,
+                    Color32::from_rgb(20, 24, 30),
+                );
+                ui.painter().text(
+                    egui::pos2(r.left() + 30.0, r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "Padrão do Windows",
+                    egui::FontId::proportional(12.5),
+                    if selected { p.accent } else { p.text_primary },
+                );
+                if resp.clicked() {
+                    *cursor_spec = None;
+                    event = Some(CursorPickerEvent::Changed);
+                }
+            }
+
+            // Built-in cursors
+            for c in BUILTIN_CURSORS {
+                let selected = cursor_spec.as_deref() == Some(c.id);
+                let (r, mut resp) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
+                if resp.hovered() {
+                    resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+                let fill = if selected {
+                    p.accent_tint
+                } else if resp.hovered() {
+                    p.bg_control_hover
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let stroke = if selected {
+                    Stroke::new(1.0_f32, accent_alpha(p.accent, 140))
+                } else {
+                    Stroke::NONE
+                };
+                ui.painter().rect(r, Rounding::same(6.0), fill, stroke);
+
+                let c_fill = Color32::from_rgb(c.preview_fill[0], c.preview_fill[1], c.preview_fill[2]);
+                let c_stroke = Color32::from_rgb(c.preview_stroke[0], c.preview_stroke[1], c.preview_stroke[2]);
+                if c.id == "builtin:crosshair" {
+                    let ctr = egui::pos2(r.left() + 15.0, r.center().y);
+                    ui.painter().line_segment(
+                        [egui::pos2(ctr.x - 5.5, ctr.y), egui::pos2(ctr.x + 5.5, ctr.y)],
+                        Stroke::new(1.6_f32, c_fill),
+                    );
+                    ui.painter().line_segment(
+                        [egui::pos2(ctr.x, ctr.y - 5.5), egui::pos2(ctr.x, ctr.y + 5.5)],
+                        Stroke::new(1.6_f32, c_fill),
+                    );
+                } else if c.id == "builtin:ring" {
+                    let ctr = egui::pos2(r.left() + 15.0, r.center().y);
+                    ui.painter().circle_stroke(ctr, 5.2, Stroke::new(1.7_f32, c_fill));
+                    ui.painter().circle_filled(ctr, 1.5, c_fill);
+                } else if c.id == "builtin:dot" {
+                    let ctr = egui::pos2(r.left() + 15.0, r.center().y);
+                    ui.painter().circle(ctr, 4.5, c_fill, Stroke::new(1.2_f32, c_stroke));
+                } else {
+                    draw_cursor_arrow_icon(
+                        ui.painter(),
+                        egui::pos2(r.left() + 10.0, r.center().y - 6.5),
+                        0.82,
+                        c_fill,
+                        c_stroke,
+                    );
+                }
+
+                ui.painter().text(
+                    egui::pos2(r.left() + 30.0, r.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    c.name,
+                    egui::FontId::proportional(12.5),
+                    if selected { p.accent } else { p.text_primary },
+                );
+
+                if resp.clicked() {
+                    *cursor_spec = Some(c.id.to_string());
+                    event = Some(CursorPickerEvent::Changed);
+                }
+            }
+
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(4.0);
+
+            // Custom PNG import
+            let is_custom_png = cursor_spec
+                .as_deref()
+                .map_or(false, |s| !s.starts_with("builtin:"));
+            if is_custom_png {
+                if let Some(ref path) = cursor_spec {
+                    let fname = std::path::Path::new(path)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(path);
+                    ui.label(
+                        egui::RichText::new(format!("PNG atual: {fname}"))
+                            .size(11.0)
+                            .color(p.accent),
+                    );
+                    ui.add_space(3.0);
+                }
+            }
+
+            if secondary_button(ui, p, "Importar PNG...", ui.available_width()).clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Escolher PNG do cursor")
+                    .add_filter("Imagem PNG", &["png"])
+                    .pick_file()
+                {
+                    let stored_path = mouse_setas_core::copy_cursor_png_to_appdata(&path)
+                        .unwrap_or_else(|_| path.to_string_lossy().to_string());
+                    match load_cursor_png(&stored_path, *cursor_size) {
+                        Ok(_) => {
+                            *cursor_spec = Some(stored_path);
+                            event = Some(CursorPickerEvent::Changed);
+                        }
+                        Err(e) => {
+                            event = Some(CursorPickerEvent::Error(e));
+                        }
+                    }
+                }
+            }
+
+            if cursor_spec.is_some() {
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Tamanho")
+                            .size(11.5)
+                            .color(p.text_secondary),
+                    );
+                    if ui
+                        .add(egui::Slider::new(cursor_size, 16..=96).suffix(" px"))
+                        .changed()
+                    {
+                        event = Some(CursorPickerEvent::Changed);
+                    }
+                });
+                ui.add_space(3.0);
+                if toggle_switch(ui, p, only_in_mouse_mode, "Apenas no Modo Mouse").changed() {
+                    event = Some(CursorPickerEvent::Changed);
+                }
+            }
+        },
+    );
+
+    event
+}
