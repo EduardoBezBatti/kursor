@@ -2,27 +2,23 @@
 
 Script em **AutoHotkey v2** para controlar o cursor do mouse, cliques e scroll usando apenas as setas do teclado — ideal para teclados sem teclado numérico (TKL, 75%, 65%, 60%) ou para reduzir a troca entre teclado e mouse.
 
-## Requisitos
-
-- Windows 10 ou 11
-- [AutoHotkey v2](https://www.autohotkey.com/)
-
-Para instalar o AutoHotkey v2 via terminal (PowerShell):
-
-```powershell
-winget install AutoHotkey.AutoHotkey
-```
-
 ## Como usar
 
-1. Baixe ou clone este repositório.
-2. Dê dois cliques em [`mouse-setas.ahk`](mouse-setas.ahk).
-3. O script ficará ativo em segundo plano na bandeja do sistema (ícone verde com `H` perto do relógio).
+### Opção 1: Executável (Recomendado — não precisa instalar nada)
+
+1. Baixe o arquivo `mouse-setas.exe` na página de [Releases](https://github.com/EduardoBezBatti/mouse-setas/releases/latest).
+2. Dê dois cliques em `mouse-setas.exe`.
+3. O programa ficará ativo em segundo plano na bandeja do sistema (ícone verde com `H` perto do relógio).
+
+### Opção 2: Rodando o script `.ahk` (para personalizar)
+
+1. Instale o [AutoHotkey v2](https://www.autohotkey.com/) (`winget install AutoHotkey.AutoHotkey`).
+2. Baixe ou clone este repositório e dê dois cliques em [`mouse-setas.ahk`](mouse-setas.ahk).
 
 ### Iniciar automaticamente com o Windows (opcional)
 
 1. Pressione `Win + R`, digite `shell:startup` e pressione `Enter`.
-2. Crie um atalho do arquivo `mouse-setas.ahk` dentro dessa pasta.
+2. Crie um atalho do `mouse-setas.exe` (ou `mouse-setas.ahk`) dentro dessa pasta.
 
 ## Atalhos
 
